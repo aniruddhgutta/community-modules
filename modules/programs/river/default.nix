@@ -1,92 +1,95 @@
 {
   config,
-  lib,
   pkgs,
+  lib,
   ...
 }:
 let
   cfg = config.programs.river;
 
-  udevApi = config.providers.devices.libudev;
+  # the session's DesktopNames=, and XDG_CURRENT_DESKTOP
+  desktopNames = [ "river" ];
 
-  libinput = pkgs.libinput.override (
-    lib.optionalAttrs (udevApi != null) {
-      udev = udevApi;
-      wacomSupport = false;
-    }
-  );
-
-  wlroots_0_20 = pkgs.wlroots_0_20.override {
-    inherit libinput;
+  exec = config.providers.services.user.sessionCommand {
+    payload = [
+      (lib.getExe cfg.package)
+      "-c"
+      (lib.getExe (pkgs.writeShellScriptBin "river-init" cfg.init))
+    ];
+    sessionEnv = config.providers.services.user.waylandSessionEnv;
+    inherit desktopNames;
+    log = "river";
   };
 
-  river = pkgs.river.override (
-    lib.optionalAttrs (udevApi != null) {
-      inherit libinput wlroots_0_20;
-      udev = udevApi;
-    }
-  );
-
-  initScript = pkgs.writeShellScriptBin "river-init" cfg.init;
-
-  sessionFile = pkgs.writeTextDir "share/wayland-sessions/${cfg.sessionName}.desktop" ''
+  sessionFile = pkgs.writeTextDir "share/wayland-sessions/river.desktop" ''
     [Desktop Entry]
-    Name=River
     Comment=River Wayland compositor
-    Exec=${pkgs.dbus}/bin/dbus-run-session -- ${lib.getExe cfg.package} -c ${lib.getExe initScript}
-    TryExec=${lib.getExe cfg.package}
+    DesktopNames=${lib.concatStringsSep ";" desktopNames}
+    Exec=${exec}
+    Name=River
     Type=Application
-    DesktopNames=river
   '';
+
+  udevApi = config.providers.devices.libudev;
+
+  overrideAttrs = lib.optionalAttrs (udevApi != null) rec {
+    udev = udevApi;
+
+    libinput = pkgs.libinput.override {
+      udev = udevApi;
+      wacomSupport = false;
+    };
+
+    wlroots_0_20 = pkgs.wlroots_0_20.override {
+      inherit libinput;
+    };
+  };
 in
 {
   options.programs.river = {
-    enable = lib.mkEnableOption "River Wayland compositor";
+    enable = lib.mkOption {
+      type = lib.types.bool;
+      default = false;
+      description = ''
+        Whether to enable [river](${pkgs.river.meta.homepage}).
+      '';
+    };
 
     package = lib.mkOption {
       type = lib.types.package;
-      default = river;
+      default = pkgs.river.override overrideAttrs;
       defaultText = lib.literalExpression "pkgs.river";
-      description = "The River package to use.";
+      description = ''
+        The package to use for `river`.
+      '';
     };
 
     init = lib.mkOption {
       type = lib.types.lines;
       default = "";
       description = ''
-        Shell script run when River starts. It should start a River-compatible
+        Shell script run when river starts. It should start a river-compatible
         window manager and any other session programs.
       '';
     };
-
-    sessionName = lib.mkOption {
-      type = lib.types.str;
-      default = "river";
-      description = "Filename, without .desktop, for the display-manager session.";
-    };
   };
 
-  config = lib.mkIf cfg.enable (
-    lib.mkMerge [
+  config = lib.mkIf cfg.enable {
+    assertions = [
       {
-        assertions = [
-          {
-            assertion = cfg.init != "";
-            message = "programs.river.init must be set when River is enabled.";
-          }
-        ];
-
-        environment.systemPackages = [ cfg.package ];
+        assertion = cfg.init != "";
+        message = "programs.river.init must be set when river is enabled.";
       }
+    ];
 
-      (lib.mkIf (cfg.init != "") {
-        environment.systemPackages = [
-          initScript
+    environment.systemPackages = [
+      cfg.package
 
-          # Override River's built-in session with one that starts the init script.
-          (lib.hiPrio sessionFile)
-        ];
-      })
-    ]
-  );
+      # override wayland session with one that includes absolute paths + the session launcher
+      (lib.hiPrio sessionFile)
+    ];
+
+    # river needs a GL context
+    hardware.graphics.enable = lib.mkDefault true;
+  };
 }
